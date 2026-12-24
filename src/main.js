@@ -457,6 +457,17 @@ function initFundoAutocomplete() {
             resize() {
                 const rect = this.canvas.getBoundingClientRect();
                 if (this.canvas.width !== rect.width || this.canvas.height !== rect.height) {
+                    // Con la sección cerrada el lienzo mide 0 y no conserva el dibujo: se recupera de la firma guardada
+                    if (!this.canvas.width || !this.canvas.height) {
+                        this.canvas.width = rect.width;
+                        this.canvas.height = rect.height;
+                        this.ctx.strokeStyle = '#3b82f6';
+                        this.ctx.lineWidth = 2.5;
+                        this.ctx.lineCap = 'round';
+                        this.ctx.lineJoin = 'round';
+                        if (this.input.value) this.load(this.input.value);
+                        return;
+                    }
                     const temp = document.createElement('canvas');
                     temp.width = this.canvas.width;
                     temp.height = this.canvas.height;
@@ -598,6 +609,7 @@ function initFundoAutocomplete() {
                 if (dataUrl) {
                     const img = new Image();
                     img.onload = () => {
+                        if (this.input.value !== dataUrl) return; // ya se cargó otro formulario
                         this.ctx.drawImage(img, 0, 0, this.canvas.width, this.canvas.height);
                         this.wrapper.classList.add('signed');
                     };
@@ -727,6 +739,7 @@ function initFundoAutocomplete() {
                         }
                     }
                     if (cardId === 'card-step-6') {
+                        if (pad0) pad0.resize();
                         if (typeof pad1 !== 'undefined' && pad1) pad1.resize();
                         if (typeof pad2 !== 'undefined' && pad2) pad2.resize();
                         if (typeof pad3 !== 'undefined' && pad3) pad3.resize();
@@ -1745,6 +1758,7 @@ function initFundoAutocomplete() {
         }
 
         function guardarAutosave() {
+            if (irfAbierto) return; // un IRF abierto desde el panel no reemplaza el borrador propio
             const draft = {
                 inputs: {},
                 participantes: typeof participantesList !== 'undefined' ? participantesList : [],
@@ -1872,6 +1886,8 @@ document.addEventListener('DOMContentLoaded', () => {
         let currentActiveFormId = null;
         // Huella del formulario en pantalla la última vez que se guardó en el equipo (null = nunca guardado)
         let huellaGuardada = null;
+        // IRF del servidor abierto con "Ver": guarda lo que había en pantalla para reponerlo al volver (null = ninguno)
+        let irfAbierto = null;
 
         function huellaFormulario(data) {
             // FNV-1a de 32 bits: basta para saber si algo cambió desde el último guardado
@@ -2080,6 +2096,7 @@ document.addEventListener('DOMContentLoaded', () => {
         window.addEventListener('irf:fundos-actualizados', () => renderFundosVisitados());
         window.addEventListener('irf:sesion-expirada', () => sesionExpirada());
         window.addEventListener('irf:formularios-enviados', () => {
+            formulariosCompletos.clear(); // lo descargado antes del envío ya no es la última versión
             const prevContainer = document.getElementById('view-prevencionista-container');
             if (prevContainer && prevContainer.style.display !== 'none') cargarFormulariosPrevencionista();
         });
@@ -2407,6 +2424,7 @@ Escriba "produccion" para volver a producción.`,
                 if (prevContainer) prevContainer.style.display = 'none';
                 document.body.classList.remove('prevencionista-mode');
             } else if (tab === 'prevencionista') {
+                cerrarIrfAbierto();
                 if (formTabBtn) formTabBtn.classList.remove('active');
                 if (prevTabBtn) prevTabBtn.classList.add('active');
                 if (formContainer) formContainer.style.display = 'none';
@@ -2973,16 +2991,22 @@ Escriba "produccion" para volver a producción.`,
 
             const formContainer = document.getElementById('view-form-container');
             const prevContainer = document.getElementById('view-prevencionista-container');
+            cerrarIrfAbierto();
+            irfAbierto = { data: serializeForm(), formId: currentActiveFormId, huella: huellaGuardada };
             if (formContainer) formContainer.style.display = 'block';
             if (prevContainer) prevContainer.style.display = 'none';
 
+            // Lo que se guarde desde aquí es una nueva versión de este mismo IRF
             deserializeForm(formRecord.data);
+            currentActiveFormId = id;
+            huellaGuardada = huellaFormulario(serializeForm());
+            document.getElementById('btn-guardar-borrador').style.display = 'none';
+            document.getElementById('btn-guardar-completar').textContent = '💾 Guardar cambios en este IRF';
+            document.getElementById('mobile-action-buttons').style.gridTemplateColumns = '1fr';
 
-            // Ocultar botones de guardado/sincronización
-            const actionBtns = document.getElementById('offline-dashboard');
-            if (actionBtns) actionBtns.style.display = 'none';
-            const submitContainer = document.getElementById('submit-container');
-            if (submitContainer) submitContainer.style.display = 'none';
+            // La bandeja del equipo no corresponde al revisar un IRF del servidor
+            const bandeja = document.getElementById('offline-dashboard');
+            if (bandeja) bandeja.style.display = 'none';
 
             let backBtn = document.getElementById('btn-back-to-prevencionista');
             if (!backBtn) {
@@ -2992,19 +3016,43 @@ Escriba "produccion" para volver a producción.`,
                 backBtn.className = 'btn-secondary';
                 backBtn.style.cssText = 'width:100%; padding:14px; margin-bottom:15px; background:var(--primary); color:white; font-weight:bold; font-size:14px; border:none; border-radius:8px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 4px 6px -1px rgba(0,0,0,0.1);';
                 backBtn.innerHTML = '← Volver a la Lista de Registros Sincronizados';
-                backBtn.onclick = function() {
-                    if (formContainer) formContainer.style.display = 'none';
-                    if (prevContainer) prevContainer.style.display = 'block';
-                    if (actionBtns) actionBtns.style.display = 'block';
-                    if (submitContainer) submitContainer.style.display = 'flex';
-                };
+                backBtn.onclick = volverAlPanel;
                 formContainer.insertBefore(backBtn, formContainer.firstChild);
             } else {
                 backBtn.style.display = 'flex';
             }
 
             window.scrollTo({ top: 0, behavior: 'smooth' });
-            showToast(`Viendo registro de ${formRecord.fundo_instalacion || 'BD'} (Modo Lectura)`, 'info');
+            showToast(`Viendo registro de ${formRecord.fundo_instalacion || 'BD'} . Si guarda cambios, quedan como una nueva versión.`, 'info');
+        }
+
+        async function volverAlPanel() {
+            if (irfAbierto && huellaFormulario(serializeForm()) !== huellaGuardada) {
+                const ok = await mostrarConfirmacionCustom({
+                    title: '⚠️ Hay cambios sin guardar',
+                    message: 'Si vuelve a la lista ahora, se perderán los cambios que hizo en este IRF.',
+                    confirmText: 'Volver sin guardar',
+                    cancelText: 'Seguir editando',
+                    type: 'warning'
+                });
+                if (!ok) return;
+            }
+            switchMainTab('prevencionista');
+        }
+
+        // Termina la revisión de un IRF del servidor y repone el formulario que había en pantalla
+        function cerrarIrfAbierto() {
+            if (!irfAbierto) return;
+            const { data, formId, huella } = irfAbierto;
+            deserializeForm(data);
+            currentActiveFormId = formId;
+            huellaGuardada = huella;
+            irfAbierto = null;
+            document.getElementById('btn-guardar-borrador').style.display = '';
+            document.getElementById('btn-guardar-completar').textContent = '📤 Guardar y Completar';
+            document.getElementById('mobile-action-buttons').style.gridTemplateColumns = '1fr 1fr';
+            document.getElementById('btn-back-to-prevencionista').style.display = 'none';
+            document.getElementById('offline-dashboard').style.display = 'block';
         }
 
         async function borrarFormulario(formId) {
@@ -3126,10 +3174,6 @@ Escriba "produccion" para volver a producción.`,
                 showToast('No se encontraron datos del formulario', 'danger');
                 return;
             }
-            document.getElementById('irf-form').reset();
-            restablecerCamposOcultos();
-            participantesList = [];
-            peligrosList = [];
             deserializeForm(formObj.data);
             currentActiveFormId = formId;
             huellaGuardada = huellaFormulario(serializeForm());
@@ -3157,6 +3201,13 @@ Escriba "produccion" para volver a producción.`,
         function deserializeForm(draft) {
             if (!draft) return;
             try {
+                // Partir de un formulario vacío: si no, las firmas y datos del anterior quedan en este
+                document.getElementById('irf-form').reset();
+                restablecerCamposOcultos();
+                [pad0, pad1, pad2, pad3, pad4].forEach(pad => pad?.clear());
+                participantesList = [];
+                peligrosList = [];
+
                 // Restore standard inputs
                 for (const [id, value] of Object.entries(draft.inputs || {})) {
                     const el = document.getElementById(id);
@@ -3171,11 +3222,11 @@ Escriba "produccion" para volver a producción.`,
                     }
                 }
                 if (draft.participantes) {
-                    participantesList = draft.participantes;
+                    participantesList = draft.participantes.map(p => ({ ...p }));
                     if (typeof actualizarTablaParticipantes === 'function') actualizarTablaParticipantes();
                 }
                 if (draft.peligros) {
-                    peligrosList = draft.peligros;
+                    peligrosList = draft.peligros.map(p => ({ ...p }));
                     if (typeof actualizarTablaPeligros === 'function') actualizarTablaPeligros();
                     if (typeof updateFirssoInicialUI === 'function') updateFirssoInicialUI();
                 }
@@ -3189,16 +3240,9 @@ Escriba "produccion" para volver a producción.`,
         async function guardarBorrador() {
             if (!currentActiveFormId) currentActiveFormId = 'irf_' + Date.now();
 
-            // Commit signature pad values to hidden input fields if available
-            try {
-                if (typeof pad0 !== 'undefined' && pad0 && pad0.save) pad0.save();
-                if (typeof pad1 !== 'undefined' && pad1 && pad1.save) pad1.save();
-                if (typeof pad2 !== 'undefined' && pad2 && pad2.save) pad2.save();
-                if (typeof pad3 !== 'undefined' && pad3 && pad3.save) pad3.save();
-                if (typeof pad4 !== 'undefined' && pad4 && pad4.save) pad4.save();
-            } catch (e) {
-                console.warn('Signature pad save warning:', e);
-            }
+            // Cada firma se guarda al terminar el trazo; aquí solo se cierra un trazo a medio hacer. No se vuelve a
+            // copiar el lienzo: con la sección cerrada está vacío y reemplazaría la firma por una imagen en blanco.
+            [pad0, pad1, pad2, pad3, pad4].forEach(pad => pad?.stop());
 
             const fundoEl = document.getElementById('fundo_instalacion');
             const fechaEl = document.getElementById('fecha_inicio');
