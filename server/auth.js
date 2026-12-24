@@ -1,10 +1,21 @@
 import './env.js';
 import crypto from 'crypto';
+import { findUser } from './db.js';
+
+export const ROLES = ['prevencionista', 'administrador'];
 
 // ------------------ Contraseñas (scrypt con sal aleatoria) ------------------
 // Formato guardado: scrypt$<salt hex>$<hash hex>
 
 const KEY_LENGTH = 64;
+const MIN_PASSWORD_LENGTH = 8;
+
+// Devuelve el motivo por el que la contraseña no sirve, o null si es válida
+export function errorPassword(password) {
+    if (password.length < MIN_PASSWORD_LENGTH) return `La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`;
+    if (password !== password.trim()) return 'La contraseña no puede empezar ni terminar con espacios.';
+    return null;
+}
 
 export function hashPassword(password) {
     const salt = crypto.randomBytes(16);
@@ -36,10 +47,13 @@ function sign(data) {
     return crypto.createHmac('sha256', jwtSecret).update(data).digest('base64url');
 }
 
+// Cambia junto con la contraseña: así una sesión abierta con la contraseña anterior deja de servir
+const huellaPassword = (user) => crypto.createHash('sha256').update(user.password_hash).digest('hex').slice(0, 16);
+
 export function signToken(user) {
     const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const now = Math.floor(Date.now() / 1000);
-    const payload = b64url(JSON.stringify({ sub: user.username, role: user.rol, iat: now, exp: now + TOKEN_TTL_SECONDS }));
+    const payload = b64url(JSON.stringify({ sub: user.username, pwd: huellaPassword(user), iat: now, exp: now + TOKEN_TTL_SECONDS }));
     return `${header}.${payload}.${sign(`${header}.${payload}`)}`;
 }
 
@@ -63,13 +77,28 @@ export function verifyToken(token) {
     }
 }
 
-// Middleware: exige "Authorization: Bearer <token>" válido
-export function requireAuth(req, res, next) {
-    const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
-    const claims = match && verifyToken(match[1]);
-    if (!claims) {
-        return res.status(401).json({ error: 'Sesión inválida o expirada. Inicie sesión nuevamente.' });
+// Middleware: exige "Authorization: Bearer <token>" válido. El usuario se consulta en cada petición para que
+// eliminarlo o cambiarle el rol o la contraseña tenga efecto de inmediato.
+export async function requireAuth(req, res, next) {
+    try {
+        const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+        const claims = match && verifyToken(match[1]);
+        const user = claims && await findUser(claims.sub);
+        if (!user || claims.pwd !== huellaPassword(user)) {
+            return res.status(401).json({ error: 'Sesión inválida o expirada. Inicie sesión nuevamente.' });
+        }
+        req.user = { sub: user.username, role: user.rol };
+    } catch (err) {
+        console.error('Error validando la sesión:', err);
+        return res.status(503).json({ error: 'No se pudo validar la sesión. Intente nuevamente.' });
     }
-    req.user = claims;
+    next();
+}
+
+// Middleware: usar después de requireAuth
+export function requireAdmin(req, res, next) {
+    if (req.user.role !== 'administrador') {
+        return res.status(403).json({ error: 'Solo un administrador puede hacer esto.' });
+    }
     next();
 }

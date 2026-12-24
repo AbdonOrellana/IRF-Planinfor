@@ -4,6 +4,7 @@ import { trabajadoresMap } from './data/appData.js';
 import { descargarFundosDeJefe, normalizarFundo } from './fundosVisitados.js';
 import { tryFetchWithFallback } from './api.js';
 import { escapeHTML } from './utils.js';
+import { actualizarTrabajadores } from './trabajadores.js';
 
 const USUARIO_KEY = 'irf_usuario';
 const USUARIO_OMITIDO_KEY = 'irf_usuario_omitido';
@@ -58,7 +59,7 @@ export async function elegirUsuario() {
     const titulo = document.getElementById('usuario-titulo');
     const mensaje = document.getElementById('usuario-mensaje');
 
-    const jefes = await cargarJefesDeFaena();
+    const [jefes] = await Promise.all([cargarJefesDeFaena(), actualizarTrabajadores()]);
     const clavesJefes = new Set((jefes || []).map(normalizarFundo));
     const trabajadores = Object.keys(trabajadoresMap)
         .filter(n => !clavesJefes.has(normalizarFundo(n)))

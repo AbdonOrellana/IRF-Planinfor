@@ -17,6 +17,8 @@ import {
     registrarFundoVisitado, migrarFundosVisitados
 } from './fundosVisitados.js';
 import { getUsuario, usuarioOmitido, elegirUsuario, cargarFundosDelUsuario } from './usuario.js';
+import { cargarTrabajadoresGuardados, actualizarTrabajadores } from './trabajadores.js';
+import { iniciarAdministracion, actualizarSesionAdministracion } from './administracion.js';
 import { VERSION_APP, buscarActualizacion, abrirDescargaApp } from './actualizacion.js';
 import { descargarReplicaComoPdf } from './pdfDescarga.js';
 
@@ -38,6 +40,7 @@ const updateSW = registerSW({
 });
 
 import { trabajadoresMap, fundosData, fundosMap, peligrosMap } from "./data/appData.js";
+cargarTrabajadoresGuardados();
 window.trabajadoresMap = trabajadoresMap;
 window.fundosData = fundosData;
 window.fundosMap = fundosMap;
@@ -227,7 +230,6 @@ function initFundoAutocomplete() {
         function initCustomAutocomplete() {
             const inputs = document.querySelectorAll('input[list="trabajadores_list"]');
             if (typeof trabajadoresMap === 'undefined') return;
-            const data = Object.keys(trabajadoresMap);
 
             inputs.forEach(input => {
                 // Remove native list attribute
@@ -259,7 +261,7 @@ function initFundoAutocomplete() {
                         return;
                     }
 
-                    let matches = data.filter(item => item.toLowerCase().includes(val.toLowerCase()));
+                    let matches = Object.keys(trabajadoresMap).filter(item => item.toLowerCase().includes(val.toLowerCase()));
 
                     if (matches.length > 0) {
                         listContainer.style.display = 'block';
@@ -1755,6 +1757,10 @@ function initFundoAutocomplete() {
                 }
             });
 
+            // Se recuerda qué formulario es y cómo quedó al guardarlo, para que al reabrir la app no se duplique
+            // ni se pierda la marca de "sin guardar"
+            draft.formId = currentActiveFormId;
+            draft.guardadoHash = huellaGuardada;
             putDraft(draft).catch(e => console.warn('No se pudo guardar el autoguardado:', e));
         }
 
@@ -1762,6 +1768,8 @@ function initFundoAutocomplete() {
             try {
                 const draft = await getDraft();
                 if (!draft) return;
+                if (draft.formId) currentActiveFormId = draft.formId;
+                huellaGuardada = draft.guardadoHash || null;
 
                 // Restore standard inputs
                 for (const [id, value] of Object.entries(draft.inputs)) {
@@ -1862,6 +1870,42 @@ document.addEventListener('DOMContentLoaded', () => {
         // NATIVE ANDROID BRIDGE & OFFLINE SYSTEM INTEGRATION
         // =========================================================================
         let currentActiveFormId = null;
+        // Huella del formulario en pantalla la última vez que se guardó en el equipo (null = nunca guardado)
+        let huellaGuardada = null;
+
+        function huellaFormulario(data) {
+            // FNV-1a de 32 bits: basta para saber si algo cambió desde el último guardado
+            const texto = JSON.stringify(data);
+            let h = 0x811c9dc5;
+            for (let i = 0; i < texto.length; i++) {
+                h ^= texto.charCodeAt(i);
+                h = Math.imul(h, 0x01000193);
+            }
+            return (h >>> 0).toString(16) + ':' + texto.length;
+        }
+
+        // En el equipo de terreno (no al revisar un formulario del servidor) y con datos que valga la pena guardar
+        function puedeGuardarEnEquipo() {
+            const botones = document.getElementById('mobile-action-buttons');
+            const viendoDelServidor = document.getElementById('btn-back-to-prevencionista');
+            return !!botones && botones.style.display !== 'none'
+                && !(viendoDelServidor && viendoDelServidor.style.display !== 'none');
+        }
+
+        function formularioTieneDatos(data) {
+            return !!((data.inputs && (data.inputs.fundo_instalacion || '').trim())
+                || (data.participantes && data.participantes.length > 0)
+                || (data.peligros && data.peligros.length > 0));
+        }
+
+        // Guarda en la bandeja el formulario en pantalla si tiene datos que aún no están guardados.
+        // Se usa antes de generar el PDF y antes de limpiar la pantalla, para que nada se pierda.
+        async function guardarSiHayCambios() {
+            if (!puedeGuardarEnEquipo()) return;
+            const data = serializeForm();
+            if (!formularioTieneDatos(data) || huellaFormulario(data) === huellaGuardada) return;
+            await guardarBorrador();
+        }
 
         function verificarAccesoPlataforma() {
             const isCapacitorNative = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
@@ -1918,7 +1962,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (logoutBtn) logoutBtn.style.display = 'inline-flex';
                 if (logoutBtnHero) logoutBtnHero.style.display = 'inline-flex';
                 if (mainTabs) mainTabs.style.display = 'none';
-                showToast('✅ Sesión iniciada como Prevencionista', 'success');
+                showToast('✅ Sesión iniciada', 'success');
                 switchMainTab('prevencionista');
             }
 
@@ -1943,6 +1987,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const json = await res.json().catch(() => ({}));
                 if (res.ok && json.success && json.token) {
                     sessionStorage.setItem('irf_auth_token', json.token);
+                    actualizarSesionAdministracion(json.user);
                     if (passwordInput) passwordInput.value = '';
                     showLoggedInUI();
                     return;
@@ -1963,6 +2008,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         function cerrarSesion() {
             sessionStorage.removeItem('irf_auth_token');
+            actualizarSesionAdministracion(null);
             const loginOverlay = document.getElementById('login-modal-overlay');
             const logoutBtn = document.getElementById('btn-logout');
             const logoutBtnHero = document.getElementById('btn-logout-hero');
@@ -1980,12 +2026,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (dashboard) dashboard.style.display = 'block';
             if (actionBtns) actionBtns.style.display = 'grid';
 
-            currentActiveFormId = 'irf_' + Date.now();
+            if (!currentActiveFormId) currentActiveFormId = 'irf_' + Date.now();
             renderSavedForms();
             migrarFundosVisitados()
                 .then(renderFundosVisitados)
                 .then(iniciarUsuarioDelEquipo)
                 .catch(e => console.warn('Error cargando fundos visitados:', e));
+            iniciarAdministracion();
             verificarAccesoPlataforma();
             iniciarAccesoConfiguracionServidor();
             actualizarBotonUltimoEquipo();
@@ -2148,6 +2195,8 @@ Escriba "produccion" para volver a producción.`,
             const esApp = !!(window.Android || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())
                 || window.location.search.includes('mode=app'));
             if (!esApp) return;
+            actualizarTrabajadores();
+            window.addEventListener('online', actualizarTrabajadores);
             if (!getUsuario() && !usuarioOmitido()) await elegirUsuario();
             renderUsuarioActual();
             await actualizarFundosDelUsuario(true);
@@ -2285,6 +2334,7 @@ Escriba "produccion" para volver a producción.`,
                 type: 'warning'
             });
             if (!ok) return;
+            await guardarSiHayCambios();
             limpiarFormulario();
             const dash = document.getElementById('offline-dashboard');
             if (dash && dash.classList.contains('active')) toggleAccordion('offline-dashboard');
@@ -2984,6 +3034,7 @@ Escriba "produccion" para volver a producción.`,
                 type: 'warning'
             });
             if (ok) {
+                await guardarSiHayCambios();
                 limpiarFormulario();
                 showToast('Nuevo formulario listo', 'success');
             }
@@ -3056,6 +3107,7 @@ Escriba "produccion" para volver a producción.`,
                 refrescarSelectsPersonalizados();
                 checkStepCompletion();
                 currentActiveFormId = 'irf_' + Date.now();
+                huellaGuardada = null;
                 ocultarAvisoFundoVisitado();
                 saveDraft();
             }
@@ -3080,6 +3132,8 @@ Escriba "produccion" para volver a producción.`,
             peligrosList = [];
             deserializeForm(formObj.data);
             currentActiveFormId = formId;
+            huellaGuardada = huellaFormulario(serializeForm());
+            saveDraft();
             showToast('✅ Formulario "' + formObj.nombre + '" cargado.', 'success');
             const dash = document.getElementById('offline-dashboard');
             if (dash && dash.classList.contains('active')) toggleAccordion('offline-dashboard');
@@ -3173,6 +3227,7 @@ Escriba "produccion" para volver a producción.`,
             try {
                 await putForm(formObj);
                 savedLocally = true;
+                huellaGuardada = huellaFormulario(formObj.data);
             } catch (err) {
                 saveError = err;
                 console.error('No se pudo guardar el formulario en el equipo:', err);
@@ -3261,6 +3316,8 @@ Escriba "produccion" para volver a producción.`,
                     type: 'warning'
                 });
                 if (!guardarIgual) {
+                    // Queda guardado en la bandeja como pendiente aunque falten datos: si no, se pierde al limpiar la pantalla
+                    await guardarSiHayCambios();
                     irASeccionIncompleta(faltantes[0]);
                     return null;
                 }
@@ -3297,6 +3354,15 @@ window.getCurrentLocation = getCurrentLocation;
 window.updateFirssoResidualUI = updateFirssoResidualUI;
 window.initPeligroSelect = initPeligroSelect;
 window.exportarAPdf = exportarAPdf;
+// Botón PDF de la cabecera: antes de generar el PDF guarda el formulario en la bandeja (si no, quedaba solo el PDF)
+window.exportarPdfYGuardar = async function () {
+    try {
+        await guardarSiHayCambios();
+    } catch (e) {
+        console.error('No se pudo guardar antes de generar el PDF:', e);
+    }
+    exportarAPdf();
+};
 window.initAndroidApp = initAndroidApp;
 window.getRiskLevel = getRiskLevel;
 window.initFundoAutocomplete = initFundoAutocomplete;

@@ -54,7 +54,7 @@
                 <button type="button" id="btn-logout" class="btn-circle" onclick="cerrarSesion()" title="Cerrar Sesión Prevencionista" style="display:none;">
                     🚪
                 </button>
-                <button type="button" id="btn-header-print" class="btn-circle" onclick="exportarAPdf()" title="Imprimir o Exportar PDF">
+                <button type="button" id="btn-header-print" class="btn-circle" onclick="exportarPdfYGuardar()" title="Imprimir o Exportar PDF">
                     <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"
                         xmlns="http://www.w3.org/2000/svg">
                         <path stroke-linecap="round" stroke-linejoin="round"
@@ -903,6 +903,7 @@
                             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182M21.012 4.658v4.992"/></svg>
                             Actualizar
                         </button>
+                        <button type="button" id="btn-administracion" class="prev-btn-refresh" style="display:none;">👥 Usuarios</button>
                         <button type="button" id="btn-logout-hero" class="prev-btn-logout" onclick="cerrarSesion()" style="display:none;">
                             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/></svg>
                             Cerrar Sesión
@@ -1058,6 +1059,35 @@
             <div id="history-modal-body" style="padding-top: 16px; max-height: 420px; overflow-y: auto;">
                 <!-- Lista de versiones inyectadas dinámicamente -->
             </div>
+        </div>
+    </div>
+
+    <!-- Administración de usuarios del panel y trabajadores de la app (ver src/administracion.js) -->
+    <div id="admin-overlay" class="login-overlay" style="display: none; z-index: 9998;">
+        <div class="login-card admin-card" role="dialog" aria-modal="true" aria-labelledby="admin-titulo">
+            <div class="admin-cabecera">
+                <h2 id="admin-titulo">👥 Usuarios</h2>
+                <button type="button" id="admin-cerrar" class="admin-cerrar" aria-label="Cerrar">&times;</button>
+            </div>
+            <div class="admin-pestanas">
+                <button type="button" data-lista="usuarios" aria-pressed="true">Usuarios del panel</button>
+                <button type="button" data-lista="trabajadores" aria-pressed="false">Trabajadores de la app</button>
+            </div>
+            <p id="admin-ayuda" class="admin-ayuda"></p>
+            <form id="admin-form" class="admin-form">
+                <h3 id="admin-form-titulo"></h3>
+                <div id="admin-form-campos" class="admin-form-campos"></div>
+                <div id="admin-error" class="login-error" role="alert" style="display:none;"></div>
+                <div class="admin-form-acciones">
+                    <button type="button" id="admin-form-cancelar" class="custom-btn-secondary" style="display:none;">Cancelar</button>
+                    <button type="submit" id="admin-form-guardar" class="custom-btn-primary">Agregar</button>
+                </div>
+            </form>
+            <div class="admin-buscador">
+                <input type="search" id="admin-buscar" class="custom-dialog-input" placeholder="Buscar..." aria-label="Buscar en la lista" autocomplete="off">
+                <span id="admin-cuenta"></span>
+            </div>
+            <ul id="admin-lista" class="admin-lista"></ul>
         </div>
     </div>
 

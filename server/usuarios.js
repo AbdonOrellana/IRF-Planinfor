@@ -2,12 +2,11 @@
 //
 //   npm run usuarios -- listar
 //   npm run usuarios -- crear <usuario>        (pide la contraseña; también sirve para cambiarla)
+//   npm run usuarios -- rol <usuario> <administrador|prevencionista>
 //   npm run usuarios -- eliminar <usuario>
 import readline from 'readline';
-import { initDb, closeDb, listUsers, saveUser, deleteUser } from './db.js';
-import { hashPassword } from './auth.js';
-
-const MIN_PASSWORD_LENGTH = 8;
+import { initDb, closeDb, hayPostgres, listUsers, saveUser, actualizarUsuario, deleteUser } from './db.js';
+import { hashPassword, errorPassword, ROLES } from './auth.js';
 
 function preguntarOculto(texto) {
     return new Promise((resolve) => {
@@ -25,7 +24,7 @@ function preguntarOculto(texto) {
 }
 
 async function main() {
-    const [accion, username] = process.argv.slice(2);
+    const [accion, username, rol] = process.argv.slice(2);
     await initDb();
 
     if (accion === 'listar') {
@@ -34,17 +33,19 @@ async function main() {
         users.forEach(u => console.log(`- ${u.username} (${u.rol})`));
     } else if (accion === 'crear' && username) {
         const password = await preguntarOculto(`Contraseña para "${username}": `);
-        if (password.length < MIN_PASSWORD_LENGTH) {
-            throw new Error(`La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`);
-        }
+        const error = errorPassword(password);
+        if (error) throw new Error(error);
         const repetida = await preguntarOculto('Repita la contraseña: ');
         if (password !== repetida) throw new Error('Las contraseñas no coinciden.');
         await saveUser(username, hashPassword(password));
         console.log(`✅ Usuario "${username}" guardado.`);
+    } else if (accion === 'rol' && username && ROLES.includes(rol)) {
+        if (!hayPostgres()) throw new Error('No se pudo conectar a PostgreSQL.');
+        console.log(await actualizarUsuario(username, null, rol) ? `✅ "${username}" ahora es ${rol}.` : `No existe el usuario "${username}".`);
     } else if (accion === 'eliminar' && username) {
         console.log(await deleteUser(username) ? `✅ Usuario "${username}" eliminado.` : `No existe el usuario "${username}".`);
     } else {
-        console.log('Uso:\n  npm run usuarios -- listar\n  npm run usuarios -- crear <usuario>\n  npm run usuarios -- eliminar <usuario>');
+        console.log(`Uso:\n  npm run usuarios -- listar\n  npm run usuarios -- crear <usuario>\n  npm run usuarios -- rol <usuario> <${ROLES.join('|')}>\n  npm run usuarios -- eliminar <usuario>`);
     }
 }
 

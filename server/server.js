@@ -4,9 +4,10 @@ import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { initDb, saveFormRecord, getAllFormRecords, getFormRecordById, deleteFormRecord, getFundosDeJefe, getJefesDeFaena, findUser, saveUser, guardarFoto, fotosFaltantes } from './db.js';
+import { initDb, saveFormRecord, getAllFormRecords, getFormRecordById, deleteFormRecord, getFundosDeJefe, getJefesDeFaena, findUser, listUsers, saveUser, guardarFoto, fotosFaltantes } from './db.js';
 import { hashFoto, esHashValido, MAX_FOTO_CHARS } from './fotos.js';
 import { hashPassword, verifyPassword, signToken, requireAuth } from './auth.js';
+import { administracion } from './administracion.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -213,6 +214,9 @@ app.delete('/api/forms/:id', requireAuth, async (req, res) => {
     }
 });
 
+// Usuarios del panel y trabajadores de la app
+app.use(administracion);
+
 // Fallback: serve index.html from dist/ or display status message
 app.use((req, res) => {
     const indexPath = path.join(distPath, 'index.html');
@@ -223,19 +227,18 @@ app.use((req, res) => {
     }
 });
 
-// Crea los usuarios definidos en .env (ADMIN_USER/ADMIN_PASS y TEST_USER/TEST_PASS) si aún no existen.
-// Para cambiar contraseñas o agregar usuarios usar: npm run usuarios
+// Crea los usuarios definidos en .env (ADMIN_USER/ADMIN_PASS y TEST_USER/TEST_PASS) solo si aún no hay ninguno:
+// así un usuario eliminado desde el panel no reaparece al reiniciar.
 async function crearUsuariosIniciales() {
+    if ((await listUsers()).length > 0) return;
     const iniciales = [
-        [process.env.ADMIN_USER, process.env.ADMIN_PASS],
-        [process.env.TEST_USER, process.env.TEST_PASS]
+        [process.env.ADMIN_USER, process.env.ADMIN_PASS, 'administrador'],
+        [process.env.TEST_USER, process.env.TEST_PASS, 'prevencionista']
     ];
-    for (const [username, password] of iniciales) {
+    for (const [username, password, rol] of iniciales) {
         if (!username || !password) continue;
-        if (!(await findUser(username))) {
-            await saveUser(username, hashPassword(password));
-            console.log(`👤 Usuario "${username}" creado desde .env`);
-        }
+        await saveUser(username, hashPassword(password), rol);
+        console.log(`👤 Usuario "${username}" (${rol}) creado desde .env`);
     }
 }
 

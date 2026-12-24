@@ -90,7 +90,7 @@ DB_PASSWORD=...
 JWT_SECRET=<texto largo al azar; firma las sesiones>
 ```
 
-Opcional: `ADMIN_USER`/`ADMIN_PASS` (y `TEST_USER`/`TEST_PASS`) crean esos usuarios al arrancar si todavía no existen.
+Opcional: `ADMIN_USER`/`ADMIN_PASS` (y `TEST_USER`/`TEST_PASS`) crean esos usuarios al arrancar solo si todavía no hay ninguno; `ADMIN_USER` queda como administrador.
 
 ### Desplegar una nueva versión
 
@@ -105,8 +105,15 @@ En el servidor, como Administrador, ejecutar `desplegar.bat`. El script:
 ```bash
 npm run usuarios -- listar
 npm run usuarios -- crear <usuario>      # pide la contraseña; también sirve para cambiarla
+npm run usuarios -- rol <usuario> <administrador|prevencionista>
 npm run usuarios -- eliminar <usuario>
 ```
+
+Hay dos roles: `prevencionista` (ve los IRF) y `administrador` (además usa el botón **👥 Usuarios** del panel). El primer administrador se define con el comando `rol`; después todo se puede hacer desde la web. Eliminar a un usuario o cambiarle la contraseña cierra sus sesiones de inmediato.
+
+### Trabajadores de la app
+
+La lista de nombres y cargos está en la tabla `trabajadores` y se administra desde el botón **👥 Usuarios** → *Trabajadores de la app*. La tabla se crea la primera vez con los nombres de `src/data/appData.js`; desde entonces, editar ese archivo solo cambia la lista que usa un equipo recién instalado hasta su primera conexión. Los equipos con la versión 1.1.5 o posterior descargan la lista al abrir la app con señal y guardan una copia para trabajar sin conexión; las versiones anteriores siguen con la lista que traían.
 
 ### Respaldos de la base de datos
 
@@ -122,6 +129,8 @@ npm run usuarios -- eliminar <usuario>
 | Archivo | Contenido |
 |---|---|
 | `main.js` | Formulario, PDF, bandeja, fundos visitados (pantalla) y vista del prevencionista |
+| `administracion.js` | Ventana de usuarios del panel y trabajadores (solo administradores) |
+| `trabajadores.js` | Descarga y copia local de la lista de trabajadores |
 | `sync.js` | Envío de formularios, sincronización automática, respaldo y restauración de pendientes |
 | `fotos.js` | Compresión y subida separada de fotos |
 | `api.js` | Comunicación con el servidor (URL, reintentos, token de sesión) |

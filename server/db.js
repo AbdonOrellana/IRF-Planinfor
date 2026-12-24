@@ -42,6 +42,8 @@ const pgConfig = {
 let pool = null;
 let isPgConnected = false;
 
+export const hayPostgres = () => isPgConnected;
+
 async function ensureDatabaseExists() {
     try {
         const rootClient = new Client({
@@ -61,12 +63,52 @@ async function ensureDatabaseExists() {
     }
 }
 
+// Al encender el servidor, PostgreSQL puede tardar unos segundos más que este servicio en aceptar conexiones.
+// Por eso se reintenta antes de caer al respaldo JSON, y si aun así no conecta se sigue intentando en segundo plano.
+const REINTENTOS_INICIO = 12;          // 12 x 5 s = 1 minuto
+const ESPERA_REINTENTO_MS = 5000;
+const ESPERA_SEGUNDO_PLANO_MS = 30000;
+const esperar = (ms) => new Promise(r => setTimeout(r, ms));
+
 export async function initDb() {
+    for (let intento = 1; intento <= REINTENTOS_INICIO; intento++) {
+        try {
+            await conectarPostgres();
+            return;
+        } catch (err) {
+            console.warn(`⚠️ PostgreSQL no responde (intento ${intento}/${REINTENTOS_INICIO}): ${err.message}`);
+            if (intento < REINTENTOS_INICIO) await esperar(ESPERA_REINTENTO_MS);
+        }
+    }
+    isPgConnected = false;
+    console.warn('⚠️ No se pudo conectar a PostgreSQL. Usando almacenamiento local JSON en server/db.json como respaldo mientras tanto.');
+    getJsonDb(); // ensure file exists
+    reintentarEnSegundoPlano();
+}
+
+function reintentarEnSegundoPlano() {
+    setTimeout(async () => {
+        try {
+            await conectarPostgres();
+        } catch (err) {
+            console.warn('⚠️ PostgreSQL sigue sin responder, se reintentará en 30 s:', err.message);
+            reintentarEnSegundoPlano();
+        }
+    }, ESPERA_SEGUNDO_PLANO_MS);
+}
+
+async function conectarPostgres() {
+    await ensureDatabaseExists();
+    const nuevoPool = new Pool(pgConfig);
+    nuevoPool.on('error', (err) => console.error('Error inesperado en la conexión a PostgreSQL:', err.message));
+    let client;
     try {
-        await ensureDatabaseExists();
-        pool = new Pool(pgConfig);
-        // Test connection
-        const client = await pool.connect();
+        client = await nuevoPool.connect();
+    } catch (err) {
+        await nuevoPool.end().catch(() => {});
+        throw err;
+    }
+    try {
         
         // Create table if not exists
         await client.query(`
@@ -111,16 +153,21 @@ export async function initDb() {
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
         `);
-        
+
+        await crearTablaTrabajadores(client);
+    } catch (err) {
         client.release();
-        isPgConnected = true;
-        console.log(`✅ PostgreSQL conectado exitosamente a "${dbName}" y tabla "formularios_irf" (con versiones) lista.`);
+        await nuevoPool.end().catch(() => {});
+        throw err;
+    }
+    client.release();
+    pool = nuevoPool;
+    isPgConnected = true;
+    console.log(`✅ PostgreSQL conectado exitosamente a "${dbName}" y tabla "formularios_irf" (con versiones) lista.`);
+    try {
         await migrarFotosExistentes();
     } catch (err) {
-        isPgConnected = false;
-        console.warn('⚠️ No se pudo conectar a PostgreSQL. Usando almacenamiento local JSON en server/db.json como respaldo.');
-        console.warn('   Mensaje de error:', err.message);
-        getJsonDb(); // ensure file exists
+        console.error('Error migrando fotos existentes:', err.message);
     }
 }
 
@@ -396,7 +443,10 @@ const normalizarTexto = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLow
  */
 export async function getJefesDeFaena() {
     let filas;
+    let eliminados = new Set();
     if (isPgConnected && pool) {
+        // Un trabajador eliminado desde el panel no se ofrece aunque tenga IRF anteriores
+        eliminados = new Set((await pool.query('SELECT clave FROM trabajadores WHERE eliminado')).rows.map(r => r.clave));
         const res = await pool.query(`
             SELECT TRIM(data_payload->'inputs'->>'jefe_faena') AS jefe, COUNT(*)::int AS cantidad
             FROM formularios_irf
@@ -417,6 +467,7 @@ export async function getJefesDeFaena() {
     const porNombre = new Map();
     for (const { jefe, cantidad } of filas) {
         const clave = normalizarTexto(jefe);
+        if (eliminados.has(clave)) continue;
         const actual = porNombre.get(clave);
         if (!actual) porNombre.set(clave, { jefe, cantidad, total: cantidad });
         else {
@@ -563,13 +614,13 @@ export async function listUsers() {
 }
 
 /**
- * Crea el usuario o, si ya existe, actualiza su contraseña y rol
+ * Crea el usuario o, si ya existe, actualiza su contraseña. Sin rol se conserva el que tenía.
  */
-export async function saveUser(username, passwordHash, rol = 'prevencionista') {
+export async function saveUser(username, passwordHash, rol = null) {
     if (isPgConnected && pool) {
         await pool.query(`
-            INSERT INTO usuarios (username, password_hash, rol) VALUES ($1, $2, $3)
-            ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, rol = EXCLUDED.rol
+            INSERT INTO usuarios (username, password_hash, rol) VALUES ($1, $2, COALESCE($3::varchar, 'prevencionista'))
+            ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, rol = COALESCE($3::varchar, usuarios.rol)
         `, [username, passwordHash, rol]);
         return;
     }
@@ -577,11 +628,35 @@ export async function saveUser(username, passwordHash, rol = 'prevencionista') {
     const existing = users.find(u => u.username === username);
     if (existing) {
         existing.password_hash = passwordHash;
-        existing.rol = rol;
+        existing.rol = rol || existing.rol;
     } else {
-        users.push({ username, password_hash: passwordHash, rol, created_at: new Date().toISOString() });
+        users.push({ username, password_hash: passwordHash, rol: rol || 'prevencionista', created_at: new Date().toISOString() });
     }
     saveJsonUsers(users);
+}
+
+/**
+ * Crea un usuario nuevo. Devuelve false si ya existe (sin distinguir mayúsculas).
+ */
+export async function crearUsuario(username, passwordHash, rol) {
+    const res = await pool.query(`
+        INSERT INTO usuarios (username, password_hash, rol)
+        SELECT $1::varchar, $2::varchar, $3::varchar
+        WHERE NOT EXISTS (SELECT 1 FROM usuarios WHERE LOWER(username) = LOWER($1::varchar))
+        ON CONFLICT DO NOTHING
+    `, [username, passwordHash, rol]);
+    return res.rowCount > 0;
+}
+
+/**
+ * Cambia la contraseña y/o el rol (null = no cambiar). Devuelve false si el usuario no existe.
+ */
+export async function actualizarUsuario(username, passwordHash, rol) {
+    const res = await pool.query(`
+        UPDATE usuarios SET password_hash = COALESCE($2::varchar, password_hash), rol = COALESCE($3::varchar, rol)
+        WHERE username = $1
+    `, [username, passwordHash, rol]);
+    return res.rowCount > 0;
 }
 
 export async function deleteUser(username) {
@@ -593,6 +668,66 @@ export async function deleteUser(username) {
     const remaining = users.filter(u => u.username !== username);
     saveJsonUsers(remaining);
     return remaining.length !== users.length;
+}
+
+// ------------------ TRABAJADORES ------------------
+// Nombres y cargos que usa la app. Los eliminados se conservan marcados para no volver a ofrecerlos.
+
+async function crearTablaTrabajadores(client) {
+    const { rows } = await client.query("SELECT to_regclass('trabajadores') IS NOT NULL AS existe");
+    if (rows[0].existe) return;
+
+    // La primera vez se carga la lista que venía dentro de la app
+    const { trabajadoresMap } = await import('../src/data/appData.js');
+    const nombres = Object.keys(trabajadoresMap);
+    await client.query('BEGIN');
+    try {
+        await client.query(`
+            CREATE TABLE trabajadores (
+                clave VARCHAR(100) PRIMARY KEY,
+                nombre VARCHAR(100) NOT NULL,
+                cargo VARCHAR(100) NOT NULL,
+                eliminado BOOLEAN NOT NULL DEFAULT FALSE
+            )
+        `);
+        await client.query(`
+            INSERT INTO trabajadores (clave, nombre, cargo)
+            SELECT * FROM UNNEST($1::varchar[], $2::varchar[], $3::varchar[])
+            ON CONFLICT (clave) DO NOTHING
+        `, [nombres.map(normalizarTexto), nombres, nombres.map(n => trabajadoresMap[n])]);
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    }
+    console.log(`👷 Lista de trabajadores creada con ${nombres.length} nombres.`);
+}
+
+export async function listarTrabajadores() {
+    const res = await pool.query('SELECT nombre, cargo FROM trabajadores WHERE NOT eliminado');
+    return res.rows.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+}
+
+/**
+ * Agrega un trabajador, o recupera uno eliminado. Devuelve false si ya está en la lista.
+ */
+export async function crearTrabajador(nombre, cargo) {
+    const res = await pool.query(`
+        INSERT INTO trabajadores (clave, nombre, cargo) VALUES ($1, $2, $3)
+        ON CONFLICT (clave) DO UPDATE SET nombre = EXCLUDED.nombre, cargo = EXCLUDED.cargo, eliminado = FALSE
+        WHERE trabajadores.eliminado
+    `, [normalizarTexto(nombre), nombre, cargo]);
+    return res.rowCount > 0;
+}
+
+export async function actualizarTrabajador(nombre, cargo) {
+    const res = await pool.query('UPDATE trabajadores SET cargo = $2 WHERE clave = $1 AND NOT eliminado', [normalizarTexto(nombre), cargo]);
+    return res.rowCount > 0;
+}
+
+export async function eliminarTrabajador(nombre) {
+    const res = await pool.query('UPDATE trabajadores SET eliminado = TRUE WHERE clave = $1 AND NOT eliminado', [normalizarTexto(nombre)]);
+    return res.rowCount > 0;
 }
 
 export async function closeDb() {
