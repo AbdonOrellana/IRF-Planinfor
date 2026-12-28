@@ -18,7 +18,7 @@ import {
 } from './fundosVisitados.js';
 import { getUsuario, usuarioOmitido, elegirUsuario, cargarFundosDelUsuario } from './usuario.js';
 import { cargarTrabajadoresGuardados, actualizarTrabajadores } from './trabajadores.js';
-import { iniciarAdministracion, actualizarSesionAdministracion } from './administracion.js';
+import { iniciarAdministracion, actualizarSesionAdministracion, refrescarRol } from './administracion.js';
 import { VERSION_APP, buscarActualizacion, abrirDescargaApp } from './actualizacion.js';
 import { descargarReplicaComoPdf } from './pdfDescarga.js';
 
@@ -2451,6 +2451,7 @@ Escriba "produccion" para volver a producción.`,
                 const response = await tryFetchWithFallback('/api/forms');
                 if (!response.ok) throw new Error('Servidor retornó error HTTP ' + response.status);
                 formulariosCompletos.clear();
+                refrescarRol();
                 const json = await response.json();
                 syncedFormsCache = (json.forms || []).filter(f => f && f.id);
 

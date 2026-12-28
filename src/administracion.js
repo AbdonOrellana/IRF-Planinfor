@@ -193,6 +193,25 @@ export function actualizarSesionAdministracion(usuario) {
     el('btn-administracion').style.display = sessionStorage.getItem('irf_auth_rol') === 'administrador' ? 'inline-flex' : 'none';
 }
 
+// El rol pudo cambiar después de iniciar sesión: se le pregunta al servidor para mostrar u ocultar el botón
+// sin tener que cerrar sesión. Si no se puede consultar, queda como estaba.
+export async function refrescarRol() {
+    const token = sessionStorage.getItem('irf_auth_token');
+    if (!token) return;
+    try {
+        const { status } = await tryFetchWithFallback('/api/usuarios');
+        // Si entre medio se cerró o cambió la sesión, la respuesta ya no corresponde
+        if (sessionStorage.getItem('irf_auth_token') !== token || (status !== 200 && status !== 403)) return;
+        const datos = Uint8Array.from(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+        const { sub } = JSON.parse(new TextDecoder().decode(datos));
+        const role = status === 200 ? 'administrador' : 'prevencionista';
+        actualizarSesionAdministracion({ username: sub, role });
+        if (role !== 'administrador') cerrarAdministracion();
+    } catch (e) {
+        console.warn('No se pudo consultar el rol del usuario:', e);
+    }
+}
+
 export function iniciarAdministracion() {
     el('btn-administracion').addEventListener('click', abrirAdministracion);
     el('admin-cerrar').addEventListener('click', cerrarAdministracion);
