@@ -115,6 +115,12 @@ Hay dos roles: `prevencionista` (ve los IRF) y `administrador` (además usa el b
 
 La lista de nombres y cargos está en la tabla `trabajadores` y se administra desde el botón **👥 Usuarios** → *Trabajadores de la app*. La tabla se crea la primera vez con los nombres de `src/data/appData.js`; desde entonces, editar ese archivo solo cambia la lista que usa un equipo recién instalado hasta su primera conexión. Los equipos con la versión 1.1.5 o posterior descargan la lista al abrir la app con señal y guardan una copia para trabajar sin conexión; las versiones anteriores siguen con la lista que traían.
 
+### Certificado HTTPS
+
+- El certificado de `services.planinfor.cl` (Let's Encrypt, 90 días) lo renueva la tarea programada de win-acme (`C:\Sistema Liquidacion\win-acme`). Valida el dominio por el **puerto 80**, que debe seguir abierto hacia este servidor; no necesita acceso al DNS.
+- Nginx sirve la validación desde `C:\nginx-1.30.0\acme` y los certificados quedan en `C:\nginx-1.30.0\certs`. Tras cada renovación, win-acme ejecuta `C:\IRF\certificado_reiniciar_nginx.bat`: **no mover ni borrar ese archivo ni su `.ps1`**. El reinicio corta unos segundos todos los sistemas que usan este nginx.
+- Si el certificado vence, la web muestra "Sin Conexión" y los teléfonos no pueden enviar (los formularios quedan guardados en cada equipo). Para renovarlo o volver a configurar la renovación, ejecutar `renovar_certificado.bat` como Administrador. No repetirlo muchas veces si falla: Let's Encrypt limita los intentos.
+
 ### Respaldos de la base de datos
 
 - `instalar_respaldo_diario.bat` (como Administrador) crea la tarea programada "IRF Respaldo BD", que se ejecuta todos los días a las 02:00.
